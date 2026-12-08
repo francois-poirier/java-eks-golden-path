@@ -1,0 +1,11 @@
+apiVersion: v2
+name: java-service
+description: >-
+  Golden Path for Spring Boot microservices: secure deployment by default,
+  OpenTelemetry Java Agent injected without code changes (traces -> Tempo,
+  metrics -> Prometheus, logs -> Loki) and Amazon RDS / MSK wiring, with
+  Kubernetes Secrets (local) or EKS Pod Identity / IRSA (AWS, no secrets).
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+keywords: [java, spring-boot, opentelemetry, golden-path]

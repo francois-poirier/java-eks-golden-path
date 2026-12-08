@@ -1,0 +1,60 @@
+# Platform OpenTelemetry Collector (chart open-telemetry/opentelemetry-collector).
+# SINGLE OTLP entry point for all services:
+#   traces  -> Tempo       (OTLP gRPC)
+#   metrics -> Prometheus  (native OTLP receiver, --web.enable-otlp-receiver)
+#   logs    -> Loki        (native OTLP endpoint /otlp)
+mode: deployment
+replicaCount: 1
+fullnameOverride: otel-collector
+
+image:
+  repository: otel/opentelemetry-collector-contrib
+
+presets:
+  # Enrich with K8s metadata (deployment, namespace, labels) through the API.
+  kubernetesAttributes:
+    enabled: true
+
+resources:
+  requests: { cpu: 100m, memory: 256Mi }
+  limits: { memory: 512Mi }
+
+config:
+  receivers:
+    otlp:
+      protocols:
+        grpc: { endpoint: "0.0.0.0:4317" }
+        http: { endpoint: "0.0.0.0:4318" }
+
+  processors:
+    memory_limiter:
+      check_interval: 1s
+      limit_percentage: 80
+      spike_limit_percentage: 20
+    batch: {}
+
+  exporters:
+    otlp_grpc/tempo:
+      endpoint: tempo.observability.svc.cluster.local:4317
+      tls: { insecure: true }
+    otlp_http/prometheus:
+      endpoint: http://prometheus-server.observability.svc.cluster.local/api/v1/otlp
+      tls: { insecure: true }
+    otlp_http/loki:
+      endpoint: http://loki.observability.svc.cluster.local:3100/otlp
+      tls: { insecure: true }
+
+  service:
+    pipelines:
+      traces:
+        receivers: [otlp]
+        processors: [memory_limiter, k8s_attributes, batch]
+        exporters: [otlp_grpc/tempo]
+      metrics:
+        receivers: [otlp]
+        processors: [memory_limiter, k8s_attributes, batch]
+        exporters: [otlp_http/prometheus]
+      logs:
+        receivers: [otlp]
+        processors: [memory_limiter, k8s_attributes, batch]
+        exporters: [otlp_http/loki]

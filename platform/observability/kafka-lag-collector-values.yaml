@@ -1,0 +1,63 @@
+# Consumer lag, measured AT THE BROKER: a stopped consumer reports nothing itself.
+# A separate collector so that a broker problem cannot affect the apps' telemetry.
+# One replica only: two would duplicate every series.
+mode: deployment
+replicaCount: 1
+fullnameOverride: kafka-lag-collector
+
+image:
+  repository: otel/opentelemetry-collector-contrib
+
+serviceAccount:
+  create: true
+  name: kafka-lag-collector   # the IAM role on EKS trusts this name
+
+extraEnvs:
+  - name: KAFKA_BOOTSTRAP_SERVERS
+    valueFrom:
+      secretKeyRef: { name: kafka-lag-collector-msk, key: bootstrap-servers }
+
+resources:
+  requests: { cpu: 20m, memory: 64Mi }
+  limits: { memory: 256Mi }
+
+service:
+  enabled: false   # nothing connects to it
+
+ports:
+  otlp: { enabled: false }
+  otlp-http: { enabled: false }
+  jaeger-compact: { enabled: false }
+  jaeger-thrift: { enabled: false }
+  jaeger-grpc: { enabled: false }
+  zipkin: { enabled: false }
+
+config:
+  receivers:
+    jaeger: null
+    zipkin: null
+    prometheus: null
+    otlp: null
+    kafka_metrics:
+      brokers: ["${env:KAFKA_BOOTSTRAP_SERVERS}"]
+      scrapers: [brokers, topics, consumers]
+      collection_interval: 30s
+  processors:
+    batch: {}
+    # The receiver declares unit "1", which Prometheus turns into a "_ratio" suffix.
+    transform/units:
+      metric_statements:
+        - set(metric.unit, "{message}") where IsMatch(metric.name, "^kafka[.]consumer_group[.]")
+  exporters:
+    debug: null
+    otlp_http/prometheus:
+      endpoint: http://prometheus-server.observability.svc.cluster.local/api/v1/otlp
+      tls: { insecure: true }
+  service:
+    pipelines:
+      traces: null
+      logs: null
+      metrics:
+        receivers: [kafka_metrics]
+        processors: [memory_limiter, transform/units, batch]
+        exporters: [otlp_http/prometheus]

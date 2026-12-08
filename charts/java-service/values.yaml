@@ -1,0 +1,142 @@
+# =============================================================================
+# java-service · Golden Path default values
+# What a team MUST fill in:  image.repository, image.tag, owner.team
+# Everything else has a safe default.
+# =============================================================================
+
+nameOverride: ""
+fullnameOverride: ""
+# OpenTelemetry service.name (traces/metrics/logs). Default: release name.
+serviceName: ""
+
+# Service owner. Propagated to K8s labels and OTel service.namespace.
+owner:
+  team: ""            # REQUIRED
+
+image:
+  repository: ""      # REQUIRED, e.g. ghcr.io/my-org/orders-service
+  tag: ""             # REQUIRED, never "latest"
+  pullPolicy: IfNotPresent
+
+replicaCount: 1
+
+containerPort: 8080
+
+service:
+  type: ClusterIP
+  port: 80
+
+# Logical environment (OTel deployment.environment.name).
+environment: local
+
+resources:
+  requests:
+    cpu: 250m
+    memory: 512Mi
+  limits:
+    memory: 1Gi       # REQUIRED: the JVM sizes its heap from this limit
+
+jvm:
+  # % of container memory used for heap. Leaves room for metaspace,
+  # threads and the OTel agent itself (~50-100 MiB).
+  maxRamPercentage: 75
+  # Extra team JVM options, APPENDED to JAVA_TOOL_OPTIONS.
+  extraOptions: ""
+
+# Spring Boot Actuator enables liveness/readiness automatically on Kubernetes.
+probes:
+  enabled: true
+  startup:
+    path: /actuator/health/liveness
+    failureThreshold: 30   # 30 x 5s = 150s to start
+    periodSeconds: 5
+  liveness:
+    path: /actuator/health/liveness
+    periodSeconds: 10
+  readiness:
+    path: /actuator/health/readiness
+    periodSeconds: 5
+
+# Additional environment variables (map name -> value).
+env: {}
+
+# -----------------------------------------------------------------------------
+# AWS dependencies. Never plain-text credentials:
+#   identity.mode: local-iam     local (Floci): IAM database login with the access
+#                                key of the service's IAM user (Secrets)
+#   identity.mode: secrets       database password from an existing Secret
+#                                (see infra/terraform/create-k8s-secrets.sh)
+#   identity.mode: pod-identity  EKS Pod Identity: no secret, IAM auth
+#   identity.mode: irsa          IAM Roles for Service Accounts: no secret, IAM auth
+# For the two EKS modes the values come from Terraform:
+#   terraform output -json helm_values
+# -----------------------------------------------------------------------------
+aws:
+  region: eu-west-1
+  identity:
+    mode: secrets
+    # IRSA only: IAM role of the service.
+    roleArn: ""
+    # local-iam only: Secret with keys access-key-id, secret-access-key. Default: <release>-aws
+    existingSecret: ""
+  rds:
+    enabled: true
+    # secrets / local-iam: Secret with keys url, username (+ password for secrets). Default: <release>-rds
+    existingSecret: ""
+    # EKS: jdbc:aws-wrapper:postgresql://... URL with the iam plugin, and the database user.
+    url: ""
+    username: ""
+  msk:
+    enabled: true
+    # secrets: Secret with key bootstrap-servers. Default: <release>-msk
+    existingSecret: ""
+    # EKS: IAM bootstrap brokers (port 9098).
+    bootstrapServers: ""
+    topic: orders
+    # Consumers only. Default: release name.
+    consumerGroup: ""
+
+# -----------------------------------------------------------------------------
+# Observability: OpenTelemetry Java Agent (code-free auto-instrumentation)
+# -----------------------------------------------------------------------------
+observability:
+  enabled: true        # kill switch: false = the app starts without the agent
+
+  agent:
+    # Official image containing /javaagent.jar. Pin the version: the agent
+    # instruments bytecode, so a version change is a production change.
+    image: ghcr.io/open-telemetry/opentelemetry-operator/autoinstrumentation-java
+    tag: "2.11.0"
+    jarPathInImage: /javaagent.jar
+
+  # Everything leaves via OTLP to the platform OpenTelemetry Collector,
+  # which routes: traces -> Tempo, metrics -> Prometheus, logs -> Loki.
+  # Teams do NOT configure backends: if a backend changes, only the collector changes.
+  exporter:
+    endpoint: http://otel-collector.observability.svc.cluster.local:4318
+    protocol: http/protobuf      # http/protobuf | grpc (grpc => port 4317)
+
+  traces:
+    enabled: true
+    sampler: parentbased_traceidratio
+    samplerArg: "1.0"            # 100% locally; lower it in environments with real traffic
+
+  metrics:
+    enabled: true
+    exportIntervalMillis: 30000
+
+  logs:
+    enabled: true                # captures Logback/Log4j through the agent, with trace_id/span_id
+
+  # Extra resource attributes (key -> value).
+  resourceAttributes: {}
+
+  # Agent -D flags, e.g. "-Dotel.instrumentation.jdbc-datasource.enabled=true"
+  extraAgentOptions: []
+
+podAnnotations: {}
+podLabels: {}
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

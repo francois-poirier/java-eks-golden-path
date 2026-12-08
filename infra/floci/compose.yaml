@@ -1,0 +1,34 @@
+# Floci: local AWS emulator (https://floci.io/floci/) on http://localhost:4566
+# Usage:  docker compose -f infra/floci/compose.yaml up -d
+#
+# Floci starts real containers for the data planes, on the network below:
+#   RDS -> PostgreSQL, behind a proxy published on host port 7001+
+#   MSK -> Redpanda (Kafka API), published on host port 9300+
+name: golden-path-eks
+
+services:
+  floci:
+    image: floci/floci:2.6.0
+    container_name: golden-path-floci
+    ports:
+      - "127.0.0.1:4566:4566"   # AWS API: only this machine (Terraform) needs it
+      - "7001-7010:7001-7010"   # RDS proxy: the pods reach it via host.minikube.internal
+    environment:
+      FLOCI_SERVICES_DOCKER_NETWORK: golden-path-eks
+      # Enforce IAM policies, including rds-db:connect for IAM database logins.
+      # The "test" key (Terraform) is always allowed.
+      FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED: "true"
+      # Address RDS advertises; IAM tokens are bound to it.
+      FLOCI_SERVICES_RDS_ENDPOINT_HOST: host.minikube.internal
+      FLOCI_SERVICES_MSK_DEFAULT_IMAGE: redpandadata/redpanda:v26.3.1
+      # Address the broker advertises to clients outside its Docker network (the pods).
+      FLOCI_SERVICES_MSK_BOOTSTRAP_HOSTNAME: host.minikube.internal
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    security_opt:
+      - label=disable           # Fedora/SELinux: allows using docker.sock
+    networks: [default]
+
+networks:
+  default:
+    name: golden-path-eks

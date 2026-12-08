@@ -1,0 +1,20 @@
+{{ include "java-service.fullname" . }} deployed (team: {{ .Values.owner.team }}).
+
+{{- if .Values.observability.enabled }}
+OpenTelemetry Java Agent {{ .Values.observability.agent.tag }} enabled -> {{ .Values.observability.exporter.endpoint }}
+  Traces:   Grafana > Explore > Tempo   (service.name = {{ include "java-service.serviceName" . }})
+  Metrics:  Grafana > Explore > Prometheus  e.g. http_server_request_duration_seconds_count{job=~".*{{ include "java-service.serviceName" . }}"}
+  Logs:     Grafana > Explore > Loki    {service_name="{{ include "java-service.serviceName" . }}"}
+{{- else }}
+WARNING: observability.enabled=false -> this service emits NO telemetry.
+{{- end }}
+{{- if has .Values.aws.identity.mode (list "pod-identity" "irsa") }}
+AWS identity: {{ .Values.aws.identity.mode }}, ServiceAccount {{ include "java-service.fullname" . }}. No Secret is used.
+{{- else }}
+{{- if .Values.aws.rds.enabled }}
+Requires the Secret {{ default (printf "%s-rds" .Release.Name) .Values.aws.rds.existingSecret }} (url, username{{ if eq .Values.aws.identity.mode "secrets" }}, password{{ else }}) and {{ default (printf "%s-aws" .Release.Name) .Values.aws.identity.existingSecret }} (access-key-id, secret-access-key{{ end }}).
+{{- end }}
+{{- if .Values.aws.msk.enabled }}
+Requires the Secret {{ default (printf "%s-msk" .Release.Name) .Values.aws.msk.existingSecret }} (bootstrap-servers).
+{{- end }}
+{{- end }}

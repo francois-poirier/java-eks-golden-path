@@ -1,0 +1,70 @@
+# grafana-community/grafana with correlated datasources: traces <-> logs <-> metrics.
+adminPassword: admin   # LOCAL ONLY
+datasources:
+  datasources.yaml:
+    apiVersion: 1
+    datasources:
+      - name: Prometheus
+        uid: prometheus
+        type: prometheus
+        url: http://prometheus-server.observability.svc.cluster.local
+        isDefault: true
+        jsonData:
+          exemplarTraceIdDestinations:
+            - name: trace_id            # OTel agent metrics (HTTP)
+              datasourceUid: tempo
+            - name: traceID             # Tempo span metrics (Kafka consumers)
+              datasourceUid: tempo
+      - name: Loki
+        uid: loki
+        type: loki
+        url: http://loki.observability.svc.cluster.local:3100
+        jsonData:
+          derivedFields:
+            - name: TraceID
+              matcherType: label            # trace_id arrives as structured metadata via OTLP
+              matcherRegex: trace_id
+              datasourceUid: tempo
+              url: "$${__value.raw}"
+      - name: Alertmanager
+        uid: alertmanager
+        type: alertmanager
+        url: http://prometheus-alertmanager.observability.svc.cluster.local:9093
+        jsonData:
+          implementation: prometheus
+          handleGrafanaManagedAlerts: false
+      - name: Tempo
+        uid: tempo
+        type: tempo
+        url: http://tempo.observability.svc.cluster.local:3200
+        jsonData:
+          tracesToLogsV2:
+            datasourceUid: loki
+            filterByTraceID: true
+            spanStartTimeShift: "-5m"
+            spanEndTimeShift: "5m"
+            customQuery: true
+            query: '{service_name="$${__span.tags["service.name"]}"} | trace_id="$${__span.traceId}"'
+          tracesToMetrics:
+            datasourceUid: prometheus
+          serviceMap:
+            datasourceUid: prometheus
+          nodeGraph:
+            enabled: true
+
+# Golden path dashboards, provisioned from platform/observability/dashboards/
+# (install.sh turns that folder into the ConfigMap below). Read-only in the UI:
+# change the JSON in Git instead.
+dashboardProviders:
+  dashboardproviders.yaml:
+    apiVersion: 1
+    providers:
+      - name: golden-path
+        folder: Golden Path
+        type: file
+        disableDeletion: true
+        allowUiUpdates: false
+        options:
+          path: /var/lib/grafana/dashboards/golden-path
+dashboardsConfigMaps:
+  golden-path: grafana-dashboards-golden-path

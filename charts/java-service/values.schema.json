@@ -1,0 +1,472 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "java-service golden path values",
+  "type": "object",
+  "required": [
+    "owner",
+    "image",
+    "resources",
+    "observability",
+    "aws"
+  ],
+  "properties": {
+    "owner": {
+      "type": "object",
+      "required": [
+        "team"
+      ],
+      "properties": {
+        "team": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{1,40}$",
+          "description": "Owning team (lowercase and dashes)."
+        }
+      }
+    },
+    "image": {
+      "type": "object",
+      "required": [
+        "repository",
+        "tag"
+      ],
+      "properties": {
+        "repository": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tag": {
+          "type": "string",
+          "minLength": 1,
+          "not": {
+            "enum": [
+              "latest"
+            ]
+          },
+          "description": "Immutable tag. 'latest' is forbidden."
+        },
+        "pullPolicy": {
+          "enum": [
+            "Always",
+            "IfNotPresent",
+            "Never"
+          ]
+        }
+      }
+    },
+    "replicaCount": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "containerPort": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65535
+    },
+    "environment": {
+      "type": "string",
+      "minLength": 1
+    },
+    "resources": {
+      "type": "object",
+      "required": [
+        "limits",
+        "requests"
+      ],
+      "properties": {
+        "limits": {
+          "type": "object",
+          "required": [
+            "memory"
+          ]
+        }
+      }
+    },
+    "jvm": {
+      "type": "object",
+      "properties": {
+        "maxRamPercentage": {
+          "type": "number",
+          "minimum": 25,
+          "maximum": 85
+        },
+        "extraOptions": {
+          "type": "string"
+        }
+      }
+    },
+    "env": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_.-]*$",
+        "not": {
+          "pattern": "^(JAVA_TOOL_OPTIONS|K8S_(NAMESPACE|POD|NODE)_NAME|OTEL_.*|SPRING_DATASOURCE_(URL|USERNAME|PASSWORD|DRIVERCLASSNAME|DRIVER_CLASS_NAME)|SPRING_KAFKA_(BOOTSTRAPSERVERS|BOOTSTRAP_SERVERS|TEMPLATE_DEFAULTTOPIC|CONSUMER_GROUPID|CONSUMER_GROUP_ID|SECURITY_.*|PROPERTIES_(SECURITY|SASL|BOOTSTRAP)_.*|(PRODUCER|CONSUMER)_(BOOTSTRAPSERVERS|SECURITY_.*))|AWS_.*)$"
+        }
+      },
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "Platform-managed variables (JAVA_TOOL_OPTIONS, K8S_*_NAME, OTEL_*, the datasource and Kafka wiring, every AWS_*) cannot be overridden here: use jvm.extraOptions, observability.* or aws.*."
+    },
+    "observability": {
+      "type": "object",
+      "required": [
+        "enabled",
+        "agent",
+        "exporter"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "agent": {
+          "type": "object",
+          "required": [
+            "image",
+            "tag",
+            "jarPathInImage"
+          ],
+          "properties": {
+            "image": {
+              "type": "string",
+              "minLength": 1
+            },
+            "tag": {
+              "type": "string",
+              "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$",
+              "description": "Exact agent version (semver), never 'latest'."
+            },
+            "jarPathInImage": {
+              "type": "string",
+              "pattern": "^/.+\\.jar$"
+            }
+          }
+        },
+        "exporter": {
+          "type": "object",
+          "required": [
+            "endpoint",
+            "protocol"
+          ],
+          "properties": {
+            "endpoint": {
+              "type": "string",
+              "pattern": "^https?://[^/]+(:[0-9]+)?/?$"
+            },
+            "protocol": {
+              "enum": [
+                "http/protobuf",
+                "grpc"
+              ]
+            }
+          }
+        },
+        "traces": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "sampler": {
+              "enum": [
+                "always_on",
+                "always_off",
+                "traceidratio",
+                "parentbased_always_on",
+                "parentbased_always_off",
+                "parentbased_traceidratio"
+              ]
+            },
+            "samplerArg": {
+              "type": "string",
+              "pattern": "^(0(\\.[0-9]+)?|1(\\.0+)?)$"
+            }
+          }
+        },
+        "metrics": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "exportIntervalMillis": {
+              "type": "integer",
+              "minimum": 5000
+            }
+          }
+        },
+        "logs": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            }
+          }
+        },
+        "resourceAttributes": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "extraAgentOptions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^-D[a-zA-Z0-9._-]+=.*$"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "aws": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "region": {
+          "type": "string",
+          "pattern": "^[a-z]{2}(-[a-z]+)+-[0-9]$"
+        },
+        "identity": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "mode": {
+              "enum": [
+                "secrets",
+                "local-iam",
+                "pod-identity",
+                "irsa"
+              ]
+            },
+            "roleArn": {
+              "type": "string"
+            },
+            "existingSecret": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "mode"
+          ]
+        },
+        "rds": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "existingSecret": {
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            },
+            "username": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "enabled"
+          ]
+        },
+        "msk": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "existingSecret": {
+              "type": "string"
+            },
+            "bootstrapServers": {
+              "type": "string"
+            },
+            "topic": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9._-]{1,249}$"
+            },
+            "consumerGroup": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9._-]*$"
+            }
+          },
+          "required": [
+            "enabled"
+          ]
+        }
+      },
+      "required": [
+        "region",
+        "identity",
+        "rds",
+        "msk"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "identity"
+            ],
+            "properties": {
+              "identity": {
+                "required": [
+                  "mode"
+                ],
+                "properties": {
+                  "mode": {
+                    "enum": [
+                      "pod-identity",
+                      "irsa"
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "rds": {
+                "if": {
+                  "required": [
+                    "enabled"
+                  ],
+                  "properties": {
+                    "enabled": {
+                      "const": true
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "url",
+                    "username"
+                  ],
+                  "properties": {
+                    "url": {
+                      "pattern": "^jdbc:aws-wrapper:postgresql://[^@]+\\?(.*&)?wrapperPlugins=iam(&.*)?$",
+                      "description": "IAM auth URL (wrapperPlugins=iam), no password.",
+                      "not": {
+                        "pattern": "[?&]password="
+                      }
+                    },
+                    "username": {
+                      "pattern": "^[a-z_][a-z0-9_]{0,62}$"
+                    }
+                  }
+                }
+              },
+              "msk": {
+                "if": {
+                  "required": [
+                    "enabled"
+                  ],
+                  "properties": {
+                    "enabled": {
+                      "const": true
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "bootstrapServers"
+                  ],
+                  "properties": {
+                    "bootstrapServers": {
+                      "pattern": "^[^,]+:9098(,[^,]+:9098)*$",
+                      "description": "MSK IAM bootstrap brokers (port 9098)."
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "identity"
+            ],
+            "properties": {
+              "identity": {
+                "required": [
+                  "mode"
+                ],
+                "properties": {
+                  "mode": {
+                    "const": "irsa"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "identity": {
+                "required": [
+                  "roleArn"
+                ],
+                "properties": {
+                  "roleArn": {
+                    "pattern": "^arn:aws[a-z-]*:iam::[0-9]{12}:role/.+$"
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "global": {},
+    "nameOverride": {},
+    "fullnameOverride": {},
+    "serviceName": {},
+    "service": {},
+    "probes": {},
+    "podAnnotations": {},
+    "podLabels": {},
+    "nodeSelector": {},
+    "tolerations": {},
+    "affinity": {}
+  },
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "required": [
+          "aws"
+        ],
+        "properties": {
+          "aws": {
+            "required": [
+              "identity"
+            ],
+            "properties": {
+              "identity": {
+                "required": [
+                  "mode"
+                ],
+                "properties": {
+                  "mode": {
+                    "const": "local-iam"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "environment"
+        ],
+        "properties": {
+          "environment": {
+            "const": "local"
+          }
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,219 @@
+{{- $fullName := include "java-service.fullname" . -}}
+{{- $otel := .Values.observability -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullName }}
+  labels:
+    {{- include "java-service.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      {{- include "java-service.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "java-service.labels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        golden-path/otel-agent: {{ ternary $otel.agent.tag "disabled" $otel.enabled | quote }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- if has .Values.aws.identity.mode (list "pod-identity" "irsa") }}
+      serviceAccountName: {{ $fullName }}
+      {{- end }}
+      # The Kubernetes API token is not needed. Pod Identity and IRSA mount their
+      # own projected token, valid only to obtain AWS credentials.
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      {{- if $otel.enabled }}
+      initContainers:
+        # Copy the agent to a shared volume: the application image does not change.
+        - name: otel-agent
+          image: "{{ $otel.agent.image }}:{{ $otel.agent.tag }}"
+          imagePullPolicy: IfNotPresent
+          command: ["cp", "{{ $otel.agent.jarPathInImage }}", "/otel-agent/opentelemetry-javaagent.jar"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 64Mi }
+          volumeMounts:
+            - name: otel-agent
+              mountPath: /otel-agent
+      {{- end }}
+      containers:
+        - name: app
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.containerPort }}
+              protocol: TCP
+          env:
+            # --- Downward API (pod identity for OTel) ---
+            - name: K8S_NAMESPACE_NAME
+              valueFrom: { fieldRef: { fieldPath: metadata.namespace } }
+            - name: K8S_POD_NAME
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+            - name: K8S_NODE_NAME
+              valueFrom: { fieldRef: { fieldPath: spec.nodeName } }
+
+            # --- JVM + agent ---
+            - name: JAVA_TOOL_OPTIONS
+              value: {{ include "java-service.javaToolOptions" . | quote }}
+            {{- if $otel.enabled }}
+            - name: OTEL_SERVICE_NAME
+              value: {{ include "java-service.serviceName" . | quote }}
+            - name: OTEL_RESOURCE_ATTRIBUTES
+              value: {{ include "java-service.otelResourceAttributes" . | quote }}
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: {{ $otel.exporter.endpoint | quote }}
+            - name: OTEL_EXPORTER_OTLP_PROTOCOL
+              value: {{ $otel.exporter.protocol | quote }}
+            - name: OTEL_TRACES_EXPORTER
+              value: {{ ternary "otlp" "none" $otel.traces.enabled | quote }}
+            - name: OTEL_TRACES_SAMPLER
+              value: {{ $otel.traces.sampler | quote }}
+            - name: OTEL_TRACES_SAMPLER_ARG
+              value: {{ $otel.traces.samplerArg | quote }}
+            - name: OTEL_METRICS_EXPORTER
+              value: {{ ternary "otlp" "none" $otel.metrics.enabled | quote }}
+            - name: OTEL_METRIC_EXPORT_INTERVAL
+              value: {{ $otel.metrics.exportIntervalMillis | quote }}
+            - name: OTEL_LOGS_EXPORTER
+              value: {{ ternary "otlp" "none" $otel.logs.enabled | quote }}
+            # Copy MDC attributes and logger context into the logs exported to Loki.
+            - name: OTEL_INSTRUMENTATION_LOGBACK_APPENDER_EXPERIMENTAL_LOG_ATTRIBUTES
+              value: "true"
+            - name: OTEL_INSTRUMENTATION_LOGBACK_APPENDER_EXPERIMENTAL_CAPTURE_MDC_ATTRIBUTES
+              value: "*"
+            {{- end }}
+
+            {{- $iam := has .Values.aws.identity.mode (list "pod-identity" "irsa") }}
+            {{- $localIam := eq .Values.aws.identity.mode "local-iam" }}
+            - name: AWS_REGION
+              value: {{ .Values.aws.region | quote }}
+            {{- if .Values.aws.rds.enabled }}
+            # --- Amazon RDS PostgreSQL (Spring Boot DataSource) ---
+            {{- if $iam }}
+            # IAM database authentication (AWS Advanced JDBC Wrapper): no password.
+            - name: SPRING_DATASOURCE_URL
+              value: {{ .Values.aws.rds.url | quote }}
+            - name: SPRING_DATASOURCE_USERNAME
+              value: {{ .Values.aws.rds.username | quote }}
+            - name: SPRING_DATASOURCE_DRIVERCLASSNAME
+              value: software.amazon.jdbc.Driver
+            {{- else }}
+            {{- $dbSecret := default (printf "%s-rds" .Release.Name) .Values.aws.rds.existingSecret }}
+            - name: SPRING_DATASOURCE_URL
+              valueFrom: { secretKeyRef: { name: {{ $dbSecret }}, key: url } }
+            - name: SPRING_DATASOURCE_USERNAME
+              valueFrom: { secretKeyRef: { name: {{ $dbSecret }}, key: username } }
+            {{- if $localIam }}
+            # IAM database login, as on EKS; only the source of the AWS credentials differs.
+            {{- $awsSecret := default (printf "%s-aws" .Release.Name) .Values.aws.identity.existingSecret }}
+            - name: SPRING_DATASOURCE_DRIVERCLASSNAME
+              value: software.amazon.jdbc.Driver
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom: { secretKeyRef: { name: {{ $awsSecret }}, key: access-key-id } }
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom: { secretKeyRef: { name: {{ $awsSecret }}, key: secret-access-key } }
+            {{- else }}
+            - name: SPRING_DATASOURCE_PASSWORD
+              valueFrom: { secretKeyRef: { name: {{ $dbSecret }}, key: password } }
+            {{- end }}
+            {{- end }}
+            {{- end }}
+
+            {{- if .Values.aws.msk.enabled }}
+            # --- Amazon MSK (Spring for Apache Kafka) ---
+            {{- if $iam }}
+            - name: SPRING_KAFKA_BOOTSTRAPSERVERS
+              value: {{ .Values.aws.msk.bootstrapServers | quote }}
+            # SASL/IAM (library aws-msk-iam-auth): the pod's IAM role is the credential.
+            - name: SPRING_KAFKA_PROPERTIES_SECURITY_PROTOCOL
+              value: SASL_SSL
+            - name: SPRING_KAFKA_PROPERTIES_SASL_MECHANISM
+              value: AWS_MSK_IAM
+            - name: SPRING_KAFKA_PROPERTIES_SASL_JAAS_CONFIG
+              value: "software.amazon.msk.auth.iam.IAMLoginModule required;"
+            - name: SPRING_KAFKA_PROPERTIES_SASL_CLIENT_CALLBACK_HANDLER_CLASS
+              value: software.amazon.msk.auth.iam.IAMClientCallbackHandler
+            {{- else }}
+            - name: SPRING_KAFKA_BOOTSTRAPSERVERS
+              valueFrom: { secretKeyRef: { name: {{ default (printf "%s-msk" .Release.Name) .Values.aws.msk.existingSecret }}, key: bootstrap-servers } }
+            {{- end }}
+            - name: SPRING_KAFKA_TEMPLATE_DEFAULTTOPIC
+              value: {{ .Values.aws.msk.topic | quote }}
+            - name: SPRING_KAFKA_CONSUMER_GROUPID
+              value: {{ default .Release.Name .Values.aws.msk.consumerGroup | quote }}
+            {{- end }}
+
+            {{- range $name, $value := .Values.env }}
+            - name: {{ $name }}
+              value: {{ $value | quote }}
+            {{- end }}
+          {{- if .Values.probes.enabled }}
+          startupProbe:
+            httpGet: { path: {{ .Values.probes.startup.path }}, port: http }
+            periodSeconds: {{ .Values.probes.startup.periodSeconds }}
+            failureThreshold: {{ .Values.probes.startup.failureThreshold }}
+          livenessProbe:
+            httpGet: { path: {{ .Values.probes.liveness.path }}, port: http }
+            periodSeconds: {{ .Values.probes.liveness.periodSeconds }}
+          readinessProbe:
+            httpGet: { path: {{ .Values.probes.readiness.path }}, port: http }
+            periodSeconds: {{ .Values.probes.readiness.periodSeconds }}
+          {{- end }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            {{- if $otel.enabled }}
+            - name: otel-agent
+              mountPath: /otel-agent
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 256Mi
+        {{- if $otel.enabled }}
+        - name: otel-agent
+          emptyDir:
+            sizeLimit: 64Mi
+        {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

@@ -1,0 +1,15 @@
+# The ONLY thing a team writes to deploy locally.
+# helm upgrade --install shipping-service charts/java-service -n shipping \
+#   -f charts/java-service/examples/shipping-service-local.yaml
+owner:
+  team: shipping
+image:
+  repository: localhost/shipping-service
+  tag: "0.1.0"
+environment: local
+aws:
+  rds:
+    enabled: false        # least privilege: this service gets no database credentials
+  msk:
+    topic: orders
+    consumerGroup: shipping-service   # one consumer group per consumer service

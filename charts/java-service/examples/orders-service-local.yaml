@@ -1,0 +1,14 @@
+# The ONLY thing a team writes to deploy locally.
+# helm upgrade --install orders-service charts/java-service -n orders \
+#   -f charts/java-service/examples/orders-service-local.yaml
+owner:
+  team: orders
+image:
+  repository: localhost/orders-service
+  tag: "0.1.0"
+environment: local
+aws:
+  identity:
+    mode: local-iam       # IAM login to RDS, enforced by Floci
+  msk:
+    topic: orders
